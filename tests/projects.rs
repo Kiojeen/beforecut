@@ -39,7 +39,8 @@ fn bun_cache() {
     write(&p.join("bun.lock"), r#"{"lockfileVersion": 1, "workspaces": { "": { "name": "app", "dependencies": { "a": "1", "mine": "*" } } }, "packages": {
         "a": ["a@1.0.0", "", { "dependencies": { "@s/b": "2" }, "optionalDependencies": { "wasm": "1", "inside": "1" } }, "sha512-x"],
         "wasm": ["wasm@1.0.0", "", { "cpu": "none", "dependencies": { "only-wasm": "1" } }, "sha512-x"],
-        "inside": ["inside@1.0.0", "", { "bundled": true }, "sha512-x"],
+        "inside": ["inside@1.0.0", "", { "bundled": true, "dependencies": { "deep": "1" } }, "sha512-x"],
+        "deep": ["deep@1.0.0", "", {}, "sha512-x"],
         "only-wasm": ["only-wasm@1.0.0", "", {}, "sha512-x"],
         "@s/b": ["@s/b@2.0.0", "", { "os": "linux" }, "sha512-x"],
         "mine": ["mine@workspace:packages/mine"],

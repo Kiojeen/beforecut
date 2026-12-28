@@ -89,10 +89,6 @@ pub fn bun(dir: &Path, caches: &Caches) -> Result<Status> {
         let Some(id) = entry[0].as_str() else { continue };
         let Some(at) = id.rfind('@').filter(|n| *n > 0) else { continue };
         let (name, version) = (&id[..at], &id[at + 1..]);
-        // Ships inside the package that needs it.
-        if bun_meta(entry)["bundled"] == true {
-            continue;
-        }
         // Workspace members and local folders are already here.
         if ["workspace:", "file:", "link:", "root:"].iter().any(|p| version.starts_with(p)) {
             continue;
@@ -145,6 +141,8 @@ fn bun_needed(lock: &Value) -> Vec<&str> {
         };
         if let Some((key, entry)) = found
             && for_this_machine(bun_meta(entry))
+            // A bundled package arrives inside its parent, with everything it needs.
+            && bun_meta(entry)["bundled"] != true
             && seen.insert(key.as_str())
         {
             todo.extend(names(bun_meta(entry)).into_iter().map(|n| (key.clone(), n)));
