@@ -78,3 +78,7 @@ cargo install --path .
 ```
 
 This installs both `beforecut` and `beforecut-ui`. For the command only, add `--no-default-features`.
+
+## Licence
+
+[MIT](LICENSE). The window uses [Slint](https://slint.dev), which has its own licence.

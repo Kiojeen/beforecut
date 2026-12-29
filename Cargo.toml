@@ -3,6 +3,7 @@ name = "beforecut"
 version = "0.2.0"
 edition = "2024"
 description = "Check which of your projects will still build when the internet goes off"
+license = "MIT"
 default-run = "beforecut"
 
 [features]

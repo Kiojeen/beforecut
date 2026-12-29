@@ -42,7 +42,7 @@ jobs:
         run: |
           cargo build --release --locked
           mkdir -p dist/beforecut
-          cp target/release/beforecut.exe target/release/beforecut-ui.exe README.md dist/beforecut/
+          cp target/release/beforecut.exe target/release/beforecut-ui.exe README.md LICENSE dist/beforecut/
           cd dist && 7z a ../beforecut-windows-x86_64.zip beforecut
       - name: Build for macOS, Apple and Intel in one file
         if: runner.os == 'macOS'
@@ -53,14 +53,14 @@ jobs:
           for p in beforecut beforecut-ui; do
             lipo -create -output dist/beforecut/$p target/aarch64-apple-darwin/release/$p target/x86_64-apple-darwin/release/$p
           done
-          cp README.md dist/beforecut/
+          cp README.md LICENSE dist/beforecut/
           tar -C dist -czf beforecut-macos.tar.gz beforecut
       - name: Build for Linux
         if: runner.os == 'Linux'
         run: |
           cargo build --release --locked
           mkdir -p dist/beforecut
-          cp target/release/beforecut target/release/beforecut-ui README.md dist/beforecut/
+          cp target/release/beforecut target/release/beforecut-ui README.md LICENSE dist/beforecut/
           tar -C dist -czf beforecut-linux-x86_64.tar.gz beforecut
       - uses: actions/upload-artifact@v7
         with:
