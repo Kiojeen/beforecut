@@ -1,9 +1,8 @@
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use beforecut::project::{Caches, Kind, Project, Status, check, find};
-use beforecut::{cargo, js};
+use beforecut::project::{Caches, Project, Status, check, find};
+use beforecut::{fetch, run};
 use clap::{Parser, Subcommand};
 
 /// Check which of your projects will still build when the internet goes off.
@@ -32,7 +31,7 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Run a command with no network at all, to prove it works
+    /// Run a command with no network at all, to prove it works. Linux only
     Prove {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
@@ -63,8 +62,8 @@ fn search(mut paths: Vec<PathBuf>, targets: Vec<String>) -> Result<(Vec<Project>
     if paths.is_empty() {
         paths.push(".".into());
     }
-    let paths: Vec<PathBuf> =
-        paths.iter().map(|p| p.canonicalize().with_context(|| format!("cannot open {}", p.display()))).collect::<Result<_>>()?;
+    let real = |p: &PathBuf| run::full(p).with_context(|| format!("cannot open {}", p.display()));
+    let paths: Vec<PathBuf> = paths.iter().map(real).collect::<Result<_>>()?;
     let caches = Caches::from_env(targets).context("cannot find your home folder")?;
     Ok((find(&paths, &caches), caches))
 }
@@ -72,19 +71,14 @@ fn search(mut paths: Vec<PathBuf>, targets: Vec<String>) -> Result<(Vec<Project>
 fn print(projects: &[Project]) {
     let mut counts = [0; 3];
     for p in projects {
-        let kind = format!("{:?}", p.kind).to_lowercase();
-        let (n, label, detail) = match &p.status {
-            Status::Ready => (0, "ready  ", String::new()),
-            Status::Missing(list) => {
-                let more = if list.len() > 3 { format!(" and {} more", list.len() - 3) } else { String::new() };
-                // Cargo reports only the first crate it cannot find.
-                let more = if p.kind == Kind::Cargo { ", maybe more".to_string() } else { more };
-                (1, "MISSING", format!("{}{more}", list[..list.len().min(3)].join(", ")))
-            }
-            Status::Unsure(why) => (2, "unsure ", why.clone()),
+        let (n, label) = match &p.status {
+            Status::Ready => (0, "ready  "),
+            Status::Missing(_) => (1, "MISSING"),
+            Status::Unsure(_) => (2, "unsure "),
         };
+        let detail = p.reason(3);
         counts[n] += 1;
-        println!("{label}  {kind:<6}  {}", p.dir.display());
+        println!("{label}  {:<6}  {}", p.kind.name(), p.dir.display());
         if !detail.is_empty() {
             println!("                 {detail}");
         }
@@ -95,46 +89,24 @@ fn print(projects: &[Project]) {
     }
 }
 
-fn commands(p: &Project, caches: &Caches) -> Result<Vec<Command>> {
-    let run = |program: &str, args: &[&str]| {
-        let mut c = Command::new(program);
-        c.args(args).current_dir(&p.dir);
-        c
-    };
-    Ok(match p.kind {
-        Kind::Cargo => {
-            let mut c = cargo::command(&p.dir, caches)?;
-            c.env_remove("RUSTUP_AUTO_INSTALL");
-            vec![c]
-        }
-        // Fills the cache and leaves node_modules alone.
-        Kind::Npm => {
-            let missing = js::npm_missing(&p.dir, caches)?;
-            let specs: Vec<String> = missing.into_iter().map(|(id, url)| url.unwrap_or(id)).collect();
-            specs.chunks(50).map(|c| {
-                let mut cmd = run("npm", &["cache", "add"]);
-                cmd.args(c);
-                cmd
-            }).collect()
-        }
-        Kind::Bun => vec![run("bun", &["install", "--frozen-lockfile", "--ignore-scripts"])],
-        Kind::Pnpm => vec![run("pnpm", &["install", "--frozen-lockfile", "--ignore-scripts"])],
-        Kind::Yarn => vec![run("yarn", &["install"])],
-        Kind::Gradle => vec![run("./gradlew", &["--version"])],
-    })
-}
-
 fn fetch(paths: Vec<PathBuf>, targets: Vec<String>, dry_run: bool) -> Result<()> {
     let (projects, caches) = search(paths, targets)?;
     let mut failed = 0;
     for p in projects.iter().filter(|p| matches!(p.status, Status::Missing(_))) {
         println!("{}", p.dir.display());
-        for mut c in commands(p, &caches)? {
-            let args: Vec<_> = c.get_args().map(|a| a.to_string_lossy()).collect();
-            let shown = if args.len() > 8 { format!("{} ... ({} items)", args[..3].join(" "), args.len() - 2) } else { args.join(" ") };
-            println!("  {} {shown}", c.get_program().to_string_lossy());
-            if !dry_run && !c.status().is_ok_and(|s| s.success()) {
-                println!("  failed");
+        let steps = fetch::steps(p, &caches).unwrap_or_else(|e| {
+            println!("  {e:#}");
+            vec![]
+        });
+        for step in steps {
+            println!("  {}", step.short());
+            match step.command {
+                Err(why) => println!("  cannot run: {why:#}"),
+                Ok(mut c) => {
+                    if !dry_run && !c.status().is_ok_and(|s| s.success()) {
+                        println!("  failed");
+                    }
+                }
             }
         }
         if !dry_run && matches!(check(&p.dir, p.kind, &caches), Status::Missing(_)) {
@@ -151,12 +123,19 @@ fn fetch(paths: Vec<PathBuf>, targets: Vec<String>, dry_run: bool) -> Result<()>
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
+fn prove(_: &[String]) -> Result<()> {
+    let os = if cfg!(windows) { "Windows" } else { "this system" };
+    bail!("`prove` only works on Linux, which can run a program with no network at all. {os} has no such thing, so nothing was run and nothing is proved")
+}
+
+#[cfg(target_os = "linux")]
 fn prove(command: &[String]) -> Result<()> {
-    if !Path::new("/proc/self/ns/net").exists() {
+    if !std::path::Path::new("/proc/self/ns/net").exists() {
         bail!("`prove` needs Linux");
     }
     // A private network with only loopback, which Gradle and dev servers need.
-    let status = Command::new("unshare")
+    let status = std::process::Command::new("unshare")
         .args(["--map-root-user", "--net", "--", "sh", "-c", "ip link set lo up 2>/dev/null; exec \"$@\"", "sh"])
         .args(command)
         .status()

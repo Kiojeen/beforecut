@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::Value;
 
+use crate::npmrc;
 use crate::project::{Caches, Status};
 
 fn status(missing: Vec<String>) -> Status {
@@ -36,9 +37,14 @@ fn for_this_machine(meta: &Value) -> bool {
     let cpu = match std::env::consts::ARCH {
         "x86_64" => "x64",
         "aarch64" => "arm64",
+        "x86" => "ia32",
         other => other,
     };
-    let os = if std::env::consts::OS == "macos" { "darwin" } else { std::env::consts::OS };
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    };
     let libc = if cfg!(target_env = "musl") { "musl" } else { "glibc" };
     allows(&meta["os"], os) && allows(&meta["cpu"], cpu) && (os != "linux" || allows(&meta["libc"], libc))
 }
@@ -57,6 +63,7 @@ fn in_npm_cache(cache: &Path, integrity: &str) -> bool {
 pub fn npm_missing(dir: &Path, caches: &Caches) -> Result<Vec<(String, Option<String>)>> {
     let lock: Value = serde_json::from_slice(&fs::read(dir.join("package-lock.json"))?).context("cannot read package-lock.json")?;
     let packages = lock["packages"].as_object().context("package-lock.json is in an old format: run `npm install` with a current npm")?;
+    let cache = npmrc::for_project(dir, &caches.npm);
     let mut missing = Vec::new();
     for (path, meta) in packages {
         let Some((_, name)) = path.rsplit_once("node_modules/") else { continue };
@@ -68,8 +75,10 @@ pub fn npm_missing(dir: &Path, caches: &Caches) -> Result<Vec<(String, Option<St
         if meta["optional"] == true && meta["os"].is_null() && meta["cpu"].is_null() {
             continue;
         }
-        let cached = meta["integrity"].as_str().is_some_and(|i| in_npm_cache(&caches.npm, i));
+        let cached = meta["integrity"].as_str().is_some_and(|i| in_npm_cache(&cache, i));
         if !cached && !installed(&dir.join(path), version) {
+            // An alias sits in a folder with another name.
+            let name = meta["name"].as_str().unwrap_or(name);
             missing.push((format!("{name}@{version}"), meta["resolved"].as_str().map(String::from)));
         }
     }
@@ -197,7 +206,9 @@ pub fn pnpm(dir: &Path) -> Result<Status> {
     let Ok(have) = fs::read(dir.join("node_modules/.pnpm/lock.yaml")) else {
         return Ok(Status::Missing(vec!["packages are not installed".into()]));
     };
-    Ok(if have == fs::read(dir.join("pnpm-lock.yaml"))? {
+    // git on Windows may give the lockfile other line endings than pnpm wrote.
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+    Ok(if text(have) == text(fs::read(dir.join("pnpm-lock.yaml"))?) {
         Status::Ready
     } else {
         Status::Unsure("installed packages do not match pnpm-lock.yaml: run `pnpm install`".into())
@@ -225,6 +236,17 @@ mod tests {
         assert!(!allows(&json!(["!linux"]), "linux"));
         assert!(allows(&json!(["!win32"]), "linux"));
         assert!(!allows(&json!("none"), "linux"));
+        assert!(allows(&json!(["win32"]), "win32") && !allows(&json!(["darwin", "linux"]), "win32"));
+    }
+
+    #[test]
+    fn this_machine_goes_by_the_names_npm_uses() {
+        let ours = if cfg!(windows) { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
+        let others = ["win32", "darwin", "linux"].into_iter().filter(|o| *o != ours);
+        assert!(for_this_machine(&json!({ "os": [ours] })));
+        assert!(others.clone().all(|o| !for_this_machine(&json!({ "os": [o] }))));
+        assert!(!for_this_machine(&json!({ "os": [ours], "cpu": ["mips"] })));
+        assert!(!for_this_machine(&json!({ "os": others.collect::<Vec<_>>() })));
     }
 
     #[test]

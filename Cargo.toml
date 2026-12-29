@@ -1,19 +1,58 @@
 [package]
 name = "beforecut"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Check which of your projects will still build when the internet goes off"
+default-run = "beforecut"
+
+[features]
+default = ["gui"]
+# The window. Without it only the command is built, which needs far fewer packages.
+gui = ["dep:slint", "dep:slint-build", "dep:rfd"]
+
+[[bin]]
+name = "beforecut"
+path = "src/main.rs"
+
+[[bin]]
+name = "beforecut-ui"
+path = "src/gui/main.rs"
+required-features = ["gui"]
 
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
+dunce = "1"
 rayon = "1"
+rfd = { version = "0.18", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+slint = { version = "1.19", optional = true, default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "raw-window-handle-06"] }
 walkdir = "2"
 
+[build-dependencies]
+slint-build = { version = "1.19", optional = true }
+
+# The icon of the two .exe files.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
+png = "0.18"
 tempfile = "3"
 
 [profile.release]

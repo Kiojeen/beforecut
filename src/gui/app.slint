@@ -1,0 +1,820 @@
+import { AboutSlint, ListView, Palette, ScrollView } from "std-widgets.slint";
+
+export { Palette }
+
+export enum Page { start, checking, failed, empty, board }
+/// What is under the board.
+export enum Panel { none, details, commands, output }
+export enum Mark { none, busy, good, bad }
+
+/// A project on the board.
+export struct Card {
+    name: string,
+    kind: string,
+    /// Why it is in this column, or how its download goes.
+    reason: string,
+    mark: Mark,
+}
+
+export enum Part { folder, command, item, trouble }
+/// One line of what is about to run.
+export struct PlanLine {
+    part: Part,
+    text: string,
+}
+
+global Look {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> ground: dark ? #16202b : #f6f1e7;
+    out property <color> card: dark ? #1f2c39 : #fdfaf4;
+    out property <color> text: dark ? #e6ebf0 : #22282e;
+    out property <color> quiet: dark ? #a3b1bf : #5a5f66;
+    out property <color> accent: dark ? #7db7e8 : #1f6fb2;
+    out property <color> on-accent: dark ? #0e1a24 : #ffffff;
+    out property <color> rule: dark ? #ffffff24 : #22282e26;
+    /// The edge of a button, which has to be seen better than a line.
+    out property <color> edge: dark ? #7f8fa0 : #7b7870;
+    out property <color> missing: dark ? #e08a6b : #b5502f;
+    out property <color> unsure: dark ? #d9a94a : #a87312;
+    out property <color> ready: dark ? #79c08f : #2f7d4f;
+    out property <color> bad: dark ? #f0a58b : #9e3f23;
+    out property <color> good: dark ? #8fd0a3 : #266840;
+    out property <length> small: 12px;
+    out property <length> margin: 20px;
+    pure public function column(i: int) -> color { return i == 0 ? missing : i == 1 ? unsure : ready; }
+}
+
+component Words inherits Text {
+    color: Look.text;
+    horizontal-alignment: left;
+}
+
+component Quiet inherits Words {
+    color: Look.quiet;
+    font-size: Look.small;
+    wrap: word-wrap;
+}
+
+component Rule inherits Rectangle {
+    height: 1px;
+    background: Look.rule;
+}
+
+component Button {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    /// Only the words, for what is seldom needed.
+    in property <bool> plain;
+    callback clicked();
+    height: 32px;
+    min-width: words.preferred-width + (root.plain ? 16px : 28px);
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: keys;
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        border-radius: 8px;
+        background: root.primary && root.enabled ? Look.accent : root.primary ? Look.rule : transparent;
+        border-width: root.primary || root.plain ? 0px : 1px;
+        border-color: root.enabled ? Look.edge : Look.rule;
+        Rectangle {
+            border-radius: 8px;
+            background: touch.has-hover ? (root.primary ? Look.on-accent.with-alpha(0.14) : Look.text.with-alpha(0.07)) : transparent;
+        }
+    }
+    if keys.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: 11px;
+        border-width: 2px;
+        border-color: Look.text;
+    }
+    words := Text {
+        text: root.text;
+        color: root.primary && root.enabled ? Look.on-accent : root.enabled ? Look.text : Look.quiet;
+        font-weight: root.primary ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Bar {
+    /// Below zero when it is not known yet how much there is to do.
+    in property <float> done;
+    height: 4px;
+    accessible-role: progress-indicator;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 1;
+    accessible-value: max(0, root.done);
+    Rectangle {
+        border-radius: 2px;
+        background: Look.rule;
+        clip: true;
+        Rectangle {
+            x: root.done < 0 ? (parent.width + self.width) * mod(animation-tick(), 1400ms) / 1400ms - self.width : 0px;
+            width: root.done < 0 ? parent.width * 0.3 : parent.width * clamp(root.done, 0, 1);
+            border-radius: 2px;
+            background: Look.accent;
+        }
+    }
+}
+
+component ProjectCard {
+    in property <Card> card;
+    in property <bool> chosen;
+    in property <bool> enabled;
+    callback clicked();
+    accessible-role: list-item;
+    accessible-label: card.name + ", " + card.kind + (card.reason == "" ? "" : ", " + card.reason);
+    accessible-item-selected: root.chosen;
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        border-radius: 8px;
+        background: Look.card;
+        border-width: root.chosen ? 2px : root.card.mark == Mark.busy ? 1px : 0px;
+        border-color: Look.accent;
+        Rectangle {
+            border-radius: 8px;
+            background: touch.has-hover && !root.chosen ? Look.text.with-alpha(0.05) : transparent;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        alignment: center;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 8px;
+            Words {
+                text: root.card.name;
+                font-weight: 600;
+                overflow: elide;
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+            }
+            Words {
+                text: root.card.kind;
+                color: Look.quiet;
+                font-size: Look.small;
+                vertical-alignment: center;
+            }
+        }
+        if root.card.reason != "": Words {
+            text: root.card.reason;
+            font-size: Look.small;
+            color: root.card.mark == Mark.bad ? Look.bad : root.card.mark == Mark.good ? Look.good : root.card.mark == Mark.busy ? Look.text : Look.quiet;
+            overflow: elide;
+        }
+    }
+}
+
+component Column {
+    in property <int> index;
+    in property <[Card]> cards;
+    /// The chosen card, or -1.
+    in property <int> current: -1;
+    in property <bool> enabled;
+    /// Its heading is above it already, in a narrow window.
+    in property <bool> bare;
+    callback chosen(int);
+    // Ready projects have nothing to explain, so more of them fit.
+    property <length> tall: root.index == 2 ? 50px : 62px;
+    property <string> name: root.index == 0 ? "Missing" : root.index == 1 ? "Unsure" : "Ready";
+    accessible-role: groupbox;
+    accessible-label: root.name + ", " + root.cards.length;
+
+    function follow() { if root.current >= 0 { list.ensure-row-visible(root.current, ScrollBehavior.instant); } }
+    changed current => { root.follow(); }
+    changed height => { root.follow(); }
+
+    VerticalLayout {
+        spacing: 10px;
+        if !root.bare: VerticalLayout {
+            height: 34px;
+            spacing: 9px;
+            Rectangle {
+                height: 3px;
+                background: Look.column(root.index);
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Words {
+                    text: root.name;
+                    font-size: 15px;
+                    font-weight: 600;
+                }
+                Words {
+                    text: root.cards.length;
+                    font-size: 15px;
+                    color: Look.quiet;
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 40px;
+            list := ListView {
+                accessible-role: AccessibleRole.list;
+                accessible-label: root.name;
+                for card[i] in root.cards: Rectangle {
+                    width: list.visible-width;
+                    height: root.tall + 8px;
+                    ProjectCard {
+                        x: 0px;
+                        y: 0px;
+                        // Leaves room for the scroll bar.
+                        width: parent.width - (list.content-height > list.visible-height ? 14px : 0px);
+                        height: root.tall;
+                        card: card;
+                        chosen: root.current == i;
+                        enabled: root.enabled;
+                        clicked => { root.chosen(i); }
+                    }
+                }
+            }
+            if root.cards.length == 0: Quiet {
+                y: 4px;
+                width: parent.width;
+                text: root.index == 0 ? "Nothing is missing, as far as can be checked." : root.index == 1 ? "Nothing here. beforecut could decide about every project." : "Projects that can be built offline show up here.";
+            }
+        }
+    }
+}
+
+/// The name of a column as a switch, when only one column fits.
+component Switch {
+    in property <int> index;
+    in property <int> count;
+    in property <bool> chosen;
+    callback clicked();
+    height: 40px;
+    horizontal-stretch: 1;
+    accessible-role: tab;
+    accessible-label: words.text;
+    accessible-item-selected: root.chosen;
+    accessible-action-default => { root.clicked(); }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+    Rectangle {
+        y: 0px;
+        height: root.chosen ? 3px : 1px;
+        background: root.chosen ? Look.column(root.index) : Look.rule;
+    }
+    if keys.has-focus: Rectangle {
+        border-width: 2px;
+        border-radius: 8px;
+        border-color: Look.text;
+    }
+    words := Words {
+        text: (root.index == 0 ? "Missing " : root.index == 1 ? "Unsure " : "Ready ") + root.count;
+        font-weight: root.chosen ? 600 : 400;
+        color: root.chosen ? Look.text : Look.quiet;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// Commands and output, in letters of one width.
+component Block inherits Rectangle {
+    background: Look.dark ? #101923 : #fdfaf4;
+    border-radius: 8px;
+    clip: true;
+}
+
+export component MainWindow inherits Window {
+    title: "beforecut";
+    icon: @image-url("../../assets/icon.png");
+    preferred-width: 1040px;
+    preferred-height: 720px;
+    min-width: 520px;
+    min-height: 520px;
+    background: Look.ground;
+    default-font-size: 14px;
+
+    in property <string> folder;
+    in property <Page> page;
+    /// The large line and the small one below it, where there is no board.
+    in property <string> headline;
+    in property <string> note;
+    in property <float> done: -1;
+    in property <bool> stopping;
+
+    /// Missing, unsure and ready.
+    in property <[[Card]]> columns;
+    in property <int> missing;
+    /// What the last check could not do, if anything.
+    in property <string> notice;
+    in property <int> chosen-column: -1;
+    in property <int> chosen-row: -1;
+
+    in-out property <Panel> panel;
+    in property <string> chosen-name;
+    in property <string> chosen-path;
+    in property <string> chosen-reason;
+    in property <bool> chosen-missing;
+
+    // The question before a download.
+    in property <string> question;
+    in property <[PlanLine]> plan;
+    in property <bool> can-run;
+
+    // The download.
+    in property <bool> running;
+    in property <string> progress;
+    in property <string> progress-note;
+    in property <[string]> output;
+
+    in property <string> mono: "monospace";
+    in property <string> version;
+    in-out property <bool> about;
+
+    callback browse();
+    callback check();
+    callback stop();
+    callback choose(int, int);
+    /// The arrow keys: columns and rows to go.
+    callback move(int, int);
+    callback show-in-folder();
+    /// Works out what would run. True for every project, false for the chosen one.
+    callback ask(bool);
+    callback fetch();
+    /// Closes what is under the board. Without a yes, nothing runs.
+    callback leave();
+
+    property <bool> free: !root.about && !root.running && root.page != Page.checking;
+    property <bool> narrow: root.width < 760px;
+    /// The column that is seen in a narrow window.
+    in-out property <int> seen: 0;
+
+    public function focus-board() { keys.focus(); }
+    /// Keeps the newest output in sight, unless someone scrolled up to read.
+    public pure function at-end() -> bool { return output-list.content-y - 60px <= output-list.visible-height - output-list.content-height; }
+    public function go-to-end() { output-list.ensure-row-visible(root.output.length - 1, ScrollBehavior.instant); }
+
+    VerticalLayout {
+        // With a place of its own it does not decide how large the window is: its parts depend on that.
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        if root.page != Page.start: HorizontalLayout {
+            padding: 14px;
+            padding-left: Look.margin;
+            padding-right: Look.margin;
+            spacing: 10px;
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                spacing: 5px;
+                Words {
+                    text: "Projects in";
+                    horizontal-stretch: 0;
+                    color: Look.quiet;
+                    vertical-alignment: center;
+                }
+                Words {
+                    text: root.folder;
+                    horizontal-stretch: 1;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 40px;
+                }
+            }
+            Button {
+                text: "Change…";
+                enabled: root.free;
+                clicked => { root.browse(); }
+            }
+            Button {
+                text: "Check again";
+                enabled: root.free;
+                clicked => { root.check(); }
+            }
+            if root.page == Page.board && root.missing > 0: Button {
+                text: root.narrow ? "Download (" + root.missing + ")" : "Download what is missing (" + root.missing + ")";
+                primary: true;
+                enabled: root.free && root.panel != Panel.commands;
+                clicked => { root.ask(true); }
+            }
+        }
+
+        if root.page != Page.board: VerticalLayout {
+            alignment: center;
+            vertical-stretch: 1;
+            padding: 40px;
+            spacing: 12px;
+            if root.page == Page.start: HorizontalLayout {
+                alignment: center;
+                padding-bottom: 8px;
+                Image {
+                    source: @image-url("../../assets/icon.svg");
+                    width: 88px;
+                    height: 88px;
+                    accessible-role: none;
+                }
+            }
+            Words {
+                text: root.headline;
+                font-size: 20px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            if root.page == Page.checking: HorizontalLayout {
+                alignment: center;
+                padding: 6px;
+                Bar {
+                    width: 280px;
+                    done: root.done;
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                Words {
+                    width: min(self.preferred-width, min(540px, root.width - 80px));
+                    text: root.note;
+                    color: root.page == Page.failed ? Look.bad : Look.quiet;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                padding-top: 8px;
+                spacing: 10px;
+                if root.page == Page.start && root.folder != "": Button {
+                    text: "Check " + root.folder;
+                    primary: true;
+                    enabled: root.free;
+                    clicked => { root.check(); }
+                }
+                if root.page == Page.start: Button {
+                    text: "Choose a folder…";
+                    primary: root.folder == "";
+                    enabled: root.free;
+                    clicked => { root.browse(); }
+                }
+                if root.page == Page.checking: Button {
+                    text: root.stopping ? "Stopping…" : "Cancel";
+                    enabled: !root.stopping && !root.about;
+                    clicked => { root.stop(); }
+                }
+            }
+        }
+
+        if root.page == Page.board && root.notice != "": HorizontalLayout {
+            padding-left: Look.margin;
+            padding-right: Look.margin;
+            padding-bottom: 12px;
+            Words {
+                text: root.notice;
+                color: Look.bad;
+                wrap: word-wrap;
+            }
+        }
+
+        // Always there, so the keys have a place to come back to.
+        keys := FocusScope {
+            property <bool> shown: root.page == Page.board;
+            property <length> gap: 16px;
+            property <length> wide: root.narrow ? root.width - 2 * Look.margin : (root.width - 2 * Look.margin - 2 * self.gap) / 3;
+            vertical-stretch: self.shown ? 1 : 0;
+            min-height: self.shown ? 130px : 0px;
+            max-height: self.shown ? 100000px : 0px;
+            visible: self.shown;
+            enabled: root.free && self.shown;
+            accessible-role: groupbox;
+            accessible-label: "Projects";
+            key-pressed(event) => {
+                if event.text == Key.UpArrow { root.move(0, -1); return accept; }
+                if event.text == Key.DownArrow { root.move(0, 1); return accept; }
+                if event.text == Key.LeftArrow { root.move(-1, 0); return accept; }
+                if event.text == Key.RightArrow { root.move(1, 0); return accept; }
+                if event.text == Key.PageUp { root.move(0, -8); return accept; }
+                if event.text == Key.PageDown { root.move(0, 8); return accept; }
+                if event.text == Key.Home { root.move(0, -1000000); return accept; }
+                if event.text == Key.End { root.move(0, 1000000); return accept; }
+                if event.text == Key.Return && root.chosen-missing { root.ask(false); return accept; }
+                if event.text == Key.Escape && root.panel != Panel.none { root.leave(); return accept; }
+                reject
+            }
+            if root.narrow: HorizontalLayout {
+                y: 0px;
+                x: Look.margin;
+                width: parent.width - 2 * Look.margin;
+                height: 40px;
+                for cards[i] in root.columns: Switch {
+                    index: i;
+                    count: cards.length;
+                    chosen: root.seen == i;
+                    clicked => { root.seen = i; }
+                }
+            }
+            for cards[i] in root.columns: Column {
+                x: Look.margin + (root.narrow ? 0px : i * (keys.wide + keys.gap));
+                y: root.narrow ? 50px : 0px;
+                width: keys.wide;
+                height: parent.height - self.y;
+                visible: !root.narrow || root.seen == i;
+                index: i;
+                cards: cards;
+                bare: root.narrow;
+                current: root.chosen-column == i ? root.chosen-row : -1;
+                enabled: root.free;
+                chosen(row) => {
+                    keys.focus();
+                    root.choose(i, row);
+                }
+            }
+        }
+
+        // Under the board, so the board stays in sight.
+        Rectangle {
+            property <bool> shown: root.page == Page.board && root.panel != Panel.none;
+            property <bool> large: root.panel == Panel.commands || root.panel == Panel.output;
+            height: !self.shown ? 0px : self.large ? clamp(root.height * 0.46, 210px, 460px) : details.preferred-height;
+            visible: self.shown;
+            clip: true;
+            Rule { y: 0px; }
+
+            details := VerticalLayout {
+                visible: root.panel == Panel.details;
+                height: self.preferred-height;
+                y: 0px;
+                padding: 14px;
+                padding-left: Look.margin;
+                padding-right: Look.margin;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Words {
+                        text: root.chosen-name;
+                        font-size: 16px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if root.panel == Panel.details && root.output.length > 0: Button {
+                        text: "Last output";
+                        plain: true;
+                        enabled: root.free;
+                        clicked => { root.panel = Panel.output; }
+                    }
+                    if root.panel == Panel.details: Button {
+                        text: "Close";
+                        plain: true;
+                        enabled: root.free;
+                        clicked => { root.leave(); }
+                    }
+                }
+                Words {
+                    text: root.chosen-path;
+                    color: Look.quiet;
+                    wrap: char-wrap;
+                }
+                ScrollView {
+                    height: min(reason.preferred-height, 76px);
+                    reason := TextInput {
+                        width: parent.visible-width;
+                        text: root.chosen-reason;
+                        read-only: true;
+                        enabled: root.panel == Panel.details;
+                        single-line: false;
+                        wrap: word-wrap;
+                        color: Look.text;
+                        selection-background-color: Look.accent;
+                        selection-foreground-color: Look.on-accent;
+                        accessible-label: "Reason";
+                    }
+                }
+                if root.panel == Panel.details: HorizontalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    padding-top: 4px;
+                    if root.chosen-missing: Button {
+                        text: "Download for this project…";
+                        enabled: root.free;
+                        clicked => { root.ask(false); }
+                    }
+                    Button {
+                        text: "Show in folder";
+                        enabled: root.free;
+                        clicked => { root.show-in-folder(); }
+                    }
+                }
+            }
+
+            if root.panel == Panel.commands: FocusScope {
+                capture-key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.leave();
+                        return accept;
+                    }
+                    reject
+                }
+                init => { no.focus(); }
+                VerticalLayout {
+                    padding: 14px;
+                    padding-left: Look.margin;
+                    padding-right: Look.margin;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Words {
+                            text: root.question;
+                            font-size: 16px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        no := Button {
+                            text: "Cancel";
+                            enabled: root.free;
+                            clicked => { root.leave(); }
+                        }
+                        Button {
+                            text: "Download";
+                            primary: true;
+                            enabled: root.can-run && root.free;
+                            clicked => { root.fetch(); }
+                        }
+                    }
+                    Quiet { text: "These commands run one after another, and they use the network. Install scripts of packages stay off, but a project's own Gradle wrapper, Yarn or pnpm settings can run."; }
+                    Block {
+                        vertical-stretch: 1;
+                        plan-list := ListView {
+                            for line in root.plan: Rectangle {
+                                width: plan-list.visible-width;
+                                height: words.preferred-height + (line.part == Part.folder ? 12px : 4px);
+                                words := Words {
+                                    x: line.part == Part.folder ? 12px : line.part == Part.item ? 44px : 28px;
+                                    y: line.part == Part.folder ? 8px : 2px;
+                                    width: parent.width - self.x - 14px;
+                                    text: line.text;
+                                    font-family: root.mono;
+                                    font-size: Look.small;
+                                    font-weight: line.part == Part.folder ? 700 : 400;
+                                    color: line.part == Part.trouble ? Look.bad : Look.text;
+                                    wrap: char-wrap;
+                                }
+                            }
+                        }
+                        if root.plan.length == 0: Quiet {
+                            text: "Working out the commands…";
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // The output is there all the time, so it can be scrolled from the other side.
+            VerticalLayout {
+                visible: root.panel == Panel.output;
+                padding: 14px;
+                padding-left: Look.margin;
+                padding-right: Look.margin;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Words {
+                        text: root.progress;
+                        font-size: 16px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if root.panel == Panel.output: Button {
+                        text: !root.running ? "Close" : root.stopping ? "Stopping…" : "Cancel";
+                        enabled: !root.stopping && !root.about;
+                        clicked => { if root.running { root.stop(); } else { root.leave(); } }
+                    }
+                }
+                if root.running: Bar { done: root.done; }
+                if !root.running: Quiet { text: root.progress-note; }
+                Block {
+                    vertical-stretch: 1;
+                    output-list := ListView {
+                        y: 8px;
+                        height: max(0px, parent.height - 16px);
+                        accessible-role: AccessibleRole.list;
+                        accessible-label: "Output";
+                        for text in root.output: Words {
+                            x: 12px;
+                            width: output-list.visible-width - 26px;
+                            text: text;
+                            font-family: root.mono;
+                            font-size: Look.small;
+                            wrap: char-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rule { }
+        HorizontalLayout {
+            padding-left: Look.margin;
+            padding-right: 12px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            Quiet {
+                text: root.running ? "Downloading uses the network. Cancel also stops the programs that were started." : "Checking is offline and changes nothing in your projects.";
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+            Button {
+                text: "About";
+                plain: true;
+                enabled: !root.about;
+                clicked => { root.about = true; }
+            }
+        }
+    }
+
+    if root.about: Rectangle {
+        background: #0b1118a0;
+        // What is below cannot be reached until this is closed.
+        TouchArea { }
+        FocusScope {
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.about = false;
+                    keys.focus();
+                    return accept;
+                }
+                reject
+            }
+            init => { done.focus(); }
+            Rectangle {
+                width: 380px;
+                height: inner.preferred-height;
+                background: Look.card;
+                border-radius: 8px;
+                inner := VerticalLayout {
+                    padding: 22px;
+                    spacing: 12px;
+                    Words {
+                        text: "beforecut " + root.version;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+                    Words {
+                        text: "Checks which of your projects will still build when the internet goes off, and downloads what is missing while you still can.";
+                        wrap: word-wrap;
+                    }
+                    AboutSlint { height: 90px; }
+                    HorizontalLayout {
+                        alignment: end;
+                        done := Button {
+                            text: "Close";
+                            clicked => {
+                                root.about = false;
+                                keys.focus();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
